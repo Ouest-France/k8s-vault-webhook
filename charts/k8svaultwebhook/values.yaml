@@ -49,6 +49,19 @@ affinity: {}
 
 webhook:
   failurePolicy: Fail
+  # Use cert-manager to issue/renew the certificate and inject the CA into the
+  # webhook (recommended with ArgoCD; requires cert-manager installed).
+  # Static certificate (PEM, not base64). When set, nothing is generated at
+  # render time, so ArgoCD sees no diff. cert must be signed by ca and be valid
+  # for <fullname>.<namespace>.svc (see README for a generation example).
+  tls:
+    ca: ""
+    cert: ""
+    key: ""
+  certManager:
+    enabled: false
+    duration: 8760h
+    renewBefore: 720h
   namespaceSelector:
     matchLabels: {}
     matchExpressions: []

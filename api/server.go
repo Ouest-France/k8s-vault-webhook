@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/tls"
 	"fmt"
 	"net/http"
 	"strings"
@@ -41,7 +42,22 @@ type VaultClient interface {
 func (s *Server) Serve() error {
 
 	s.Logger.Infof("webhook started, listening on %s", s.Listen)
-	err := http.ListenAndServeTLS(s.Listen, s.Cert, s.Key, s.Router())
+	srv := &http.Server{
+		Addr:    s.Listen,
+		Handler: s.Router(),
+		TLSConfig: &tls.Config{
+			// Reload the certificate on each handshake so that a renewed
+			// certificate (mounted Secret) is picked up without restart.
+			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+				cert, err := tls.LoadX509KeyPair(s.Cert, s.Key)
+				if err != nil {
+					return nil, err
+				}
+				return &cert, nil
+			},
+		},
+	}
+	err := srv.ListenAndServeTLS("", "")
 	if err != nil {
 		return fmt.Errorf("failed to start http server: %s", err)
 	}
