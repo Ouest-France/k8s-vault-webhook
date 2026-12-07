@@ -1,15 +1,60 @@
-{{ $ca := genCA "svc-cat-ca" 3650 }}
-{{ $svcName := include "k8s-vault-webhook.fullname" . }}
-{{ $cn := printf "%s.%s.svc" $svcName .Release.Namespace }}
-{{ $altName1 := printf "%s.cluster.local" $cn }}
-{{ $altName2 := printf "%s" $cn }}
-{{ $server := genSignedCert $cn nil (list $altName1 $altName2) 3650 $ca }}
+{{- $name := include "k8s-vault-webhook.fullname" . -}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name -}}
+{{- $cn := printf "%s.%s.svc" $name .Release.Namespace -}}
+{{- $altName1 := printf "%s.cluster.local" $cn -}}
+{{- $caCert := "" -}}
+{{- $srvCert := "" -}}
+{{- $srvKey := "" -}}
+{{- if .Values.webhook.certManager.enabled -}}
+{{- else if .Values.webhook.tls.ca -}}
+{{- /* Static certificate provided through values: stable across renders (ArgoCD friendly) */ -}}
+{{- $caCert = .Values.webhook.tls.ca -}}
+{{- $srvCert = .Values.webhook.tls.cert -}}
+{{- $srvKey = .Values.webhook.tls.key -}}
+{{- else if and $existing $existing.data (index $existing.data "ca") -}}
+{{- /* Reuse the existing certificate so that upgrades keep Secret and caBundle stable */ -}}
+{{- $caCert = index $existing.data "ca" | b64dec -}}
+{{- $srvCert = index $existing.data "cert.pem" | b64dec -}}
+{{- $srvKey = index $existing.data "key.pem" | b64dec -}}
+{{- else -}}
+{{- $ca := genCA "svc-cat-ca" 3650 -}}
+{{- $server := genSignedCert $cn nil (list $altName1 $cn) 3650 $ca -}}
+{{- $caCert = $ca.Cert -}}
+{{- $srvCert = $server.Cert -}}
+{{- $srvKey = $server.Key -}}
+{{- end -}}
 
 apiVersion: v1
 kind: List
 metadata:
 items:
 
+{{- if .Values.webhook.certManager.enabled }}
+- apiVersion: cert-manager.io/v1
+  kind: Issuer
+  metadata:
+    name: {{ $name }}
+    labels:
+      {{- include "k8s-vault-webhook.labels" . | nindent 6 }}
+  spec:
+    selfSigned: {}
+- apiVersion: cert-manager.io/v1
+  kind: Certificate
+  metadata:
+    name: {{ $name }}
+    labels:
+      {{- include "k8s-vault-webhook.labels" . | nindent 6 }}
+  spec:
+    secretName: {{ $name }}
+    duration: {{ .Values.webhook.certManager.duration }}
+    renewBefore: {{ .Values.webhook.certManager.renewBefore }}
+    dnsNames:
+      - {{ $cn }}
+      - {{ $altName1 }}
+    issuerRef:
+      name: {{ $name }}
+      kind: Issuer
+{{- else }}
 - apiVersion: v1
   kind: Secret
   metadata:
@@ -17,9 +62,10 @@ items:
     labels:
       {{- include "k8s-vault-webhook.labels" . | nindent 6 }}
   data:
-    cert.pem: {{ b64enc $server.Cert }}
-    key.pem: {{ b64enc $server.Key }}
-    ca:  {{ b64enc $ca.Cert }}
+    cert.pem: {{ b64enc $srvCert }}
+    key.pem: {{ b64enc $srvKey }}
+    ca:  {{ b64enc $caCert }}
+{{- end }}
 
 - apiVersion: admissionregistration.k8s.io/v1
   kind: MutatingWebhookConfiguration
@@ -27,6 +73,10 @@ items:
     name: {{ include "k8s-vault-webhook.fullname" . }}
     labels:
       {{- include "k8s-vault-webhook.labels" . | nindent 6 }}
+    {{- if .Values.webhook.certManager.enabled }}
+    annotations:
+      cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ $name }}
+    {{- end }}
   webhooks:
   - name: secrets.{{ include "k8s-vault-webhook.fullname" . }}.webhook
     clientConfig:
@@ -34,7 +84,9 @@ items:
         namespace: {{ .Release.Namespace }}
         name: {{ include "k8s-vault-webhook.fullname" . }}
         path: /secret
-      caBundle: {{ b64enc $ca.Cert }}
+      {{- if not .Values.webhook.certManager.enabled }}
+      caBundle: {{ b64enc $caCert }}
+      {{- end }}
     admissionReviewVersions: ["v1"]
     sideEffects: NoneOnDryRun
     timeoutSeconds: 5
